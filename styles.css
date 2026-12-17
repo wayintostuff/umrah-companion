@@ -44,8 +44,8 @@ body {
 }
 img, svg { max-width: 100%; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-.skip { position: absolute; left: -999px; top: 0; }
-.skip:focus { left: 8px; z-index: 50; background: var(--surface); padding: 8px; }
+.skip { position: absolute; top: 0; inset-inline-start: 8px; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.skip:focus { width: auto; height: auto; clip: auto; z-index: 50; background: var(--surface); padding: 8px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* ---------- top bar ---------- */
@@ -87,7 +87,7 @@ body[data-route="counter"] main { padding-bottom: 0; }
 .note { color: var(--muted); font-size: 15px; }
 .lead { font-size: 17px; }
 p { margin: 6px 0; overflow-wrap: anywhere; }
-.plain { padding-left: 22px; }
+.plain { padding-inline-start: 22px; padding-inline-end: 0; }
 .plain li { margin: 6px 0; }
 
 /* ---------- Arabic ---------- */
@@ -131,14 +131,14 @@ p { margin: 6px 0; overflow-wrap: anywhere; }
 }
 .row-en { font-weight: 600; }
 .row-ar { font-family: var(--font-ar); color: var(--gold); font-size: 17px; line-height: 1.8; }
-.steps .row { padding-left: 58px; position: relative; }
+.steps .row { padding-inline-start: 58px; position: relative; }
 .step-no {
-  position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 34px; height: 34px;
+  position: absolute; inset-inline-start: 12px; top: 50%; transform: translateY(-50%); width: 34px; height: 34px;
   border-radius: 50%; display: grid; place-items: center; border: 2px solid var(--line); font-weight: 700; color: var(--muted);
 }
 .row.done .step-no { background: var(--ok); border-color: var(--ok); color: #fff; }
 .row.next { border: 2px solid var(--gold); }
-.badge { display: inline-block; margin-left: 8px; font-size: 12px; background: var(--gold); color: #fff; border-radius: 999px; padding: 1px 8px; vertical-align: middle; }
+.badge { display: inline-block; margin-inline-start: 8px; font-size: 12px; background: var(--gold); color: #fff; border-radius: 999px; padding: 1px 8px; vertical-align: middle; }
 .link { display: inline-flex; align-items: center; min-height: 44px; color: var(--green); font-weight: 600; }
 
 /* ---------- items ---------- */
@@ -147,7 +147,7 @@ p { margin: 6px 0; overflow-wrap: anywhere; }
   padding: 10px 14px; margin: 10px 0;
 }
 .item.t-excluded { background: transparent; border-style: dashed; color: var(--muted); }
-.item.t-scholarly { border-left: 4px solid var(--gold); }
+.item.t-scholarly { border-inline-start: 4px solid var(--gold); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 2px; }
 .chip {
   display: inline-block; font-size: 12.5px; line-height: 1.6; padding: 0 8px; border-radius: 999px;
@@ -241,7 +241,7 @@ textarea { font-family: ui-monospace, Menlo, monospace; font-size: 14px; word-br
 .timeline li { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .time { flex: 0 0 6.5em; font-variant-numeric: tabular-nums; font-weight: 700; color: var(--gold); }
 .what { flex: 1; overflow-wrap: anywhere; }
-.plist-items { padding-left: 20px; }
+.plist-items { padding-inline-start: 20px; padding-inline-end: 0; }
 .plist-items li { margin: 4px 0; }
 
 /* ---------- counter ---------- */
@@ -309,3 +309,21 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
   background: #1b1a17; color: #fff; padding: 10px 16px; border-radius: 12px; z-index: 40; max-width: 90vw; font-weight: 600;
 }
 .toast[hidden] { display: none; }
+
+/* ---------- language switch + Arabic interface ---------- */
+.lang-switch { margin: 0 0 6px; }
+.lang-switch .seg[lang="ar"] { font-family: var(--font-ar); font-size: 17px; }
+/* Interface and translated text in the Arabic view: normal size, right-aligned. */
+.tr { text-align: right; font-size: 17px; line-height: 1.8; }
+.tr.note { font-size: 15.5px; }
+.tr.page-note { font-size: 15.5px; }
+html[dir="rtl"] body { font-family: var(--font-ar), var(--font); }
+html[dir="rtl"] .topbar-title { font-family: var(--font-ar), var(--font); }
+html[dir="rtl"] .ref { text-align: right; }
+html[dir="rtl"] .chip { font-size: 13.5px; }
+html[dir="rtl"] .next-kicker { text-transform: none; letter-spacing: 0; }
+.h-main-ar { font-size: calc(24px * var(--ar-scale)); color: var(--green); }
+.row-main-ar { font-family: var(--font-ar); font-size: 18px; line-height: 1.8; }
+.tile-main-ar { font-family: var(--font-ar); font-size: 20px; line-height: 1.8; }
+.chip-meaning { background: var(--warn-bg); color: var(--text); }
+.block { display: block; margin-top: 4px; }

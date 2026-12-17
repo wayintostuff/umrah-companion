@@ -90,7 +90,7 @@ export function summarise(category, data) {
     return `${n} entr${n === 1 ? 'y' : 'ies'} in ${lists.length} list(s)${notes ? `, ${notes} note(s)` : ''}`;
   }
   if (category === 'itinerary') return `${data.bookings.length} booking(s), ${data.days.length} day(s)`;
-  if (category === 'settings') return `${data.gender === 'f' ? 'Female' : 'Male'}, Arabic size ${Math.round(data.arabicScale * 100)}%, theme ${data.theme}`;
+  if (category === 'settings') return `${data.gender === 'f' ? 'Female' : 'Male'}, Arabic size ${Math.round(data.arabicScale * 100)}%, theme ${data.theme}, ${data.lang === 'ar' ? 'العربية' : 'English'}`;
   if (category === 'progress') {
     const u = data.umrah;
     return `Umrah ${u.status.replace('_', ' ')}, tawaf ${u.tawaf.completed}/7, sa'i ${u.sai.completed}/7, extra tawaf ${data.voluntary.completed}/7`;

@@ -366,8 +366,15 @@
      "title_ar": "دخول المسجد الحرام",
      "items": [
       {
-       "t": "guidance",
-       "en": "Enter with the right foot and say the mosque entry duas (Madinah → Entering the mosque)."
+       "t": "include",
+       "screen": "mosque-entry",
+       "items": [
+        0,
+        1,
+        2,
+        3
+       ],
+       "why": "The mosque entry duas are shown here in full, so this step does not depend on the Madinah section."
       },
       {
        "t": "athar",

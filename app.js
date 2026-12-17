@@ -5,8 +5,9 @@ import { Store, defaultProgress } from './js/store.js';
 import { encodeExport, decodeImport, summarise, CATEGORIES, DEFAULT_EXPORT } from './js/codec.js';
 import {
   findScreen, findSection, getRef, umrahSteps, itemVisible, screenVisible, arabicFor,
-  themeList, personalListIds,
+  themeList, personalListIds, expandItems,
 } from './js/content.js';
+import { t, tc, num, isAr, setLang, setContentAr } from './js/i18n.js';
 
 // ---------------------------------------------------------------- state
 const app = {
@@ -22,13 +23,19 @@ const app = {
   wake: { sentinel: null, status: 'off' },
   persist: 'unknown',
   pendingImport: null,
+  contentAr: null,
 };
 
+// Words for each counter. Read through L() so they follow the language setting.
 const LABEL = {
   tawaf: { unit: 'Round', unitLower: 'round', name: 'Tawaf', stepId: 'tawaf-rounds' },
   sai: { unit: 'Lap', unitLower: 'lap', name: "Sa'i", stepId: 'sai-laps' },
   voluntary: { unit: 'Round', unitLower: 'round', name: 'Extra tawaf', stepId: null },
 };
+function L(kind) {
+  const x = LABEL[kind] || LABEL.tawaf;
+  return { ...x, unit: t(x.unit), unitLower: t(x.unitLower), name: t(x.name) };
+}
 
 // ---------------------------------------------------------------- DOM helpers
 function h(tag, attrs, ...kids) {
@@ -52,6 +59,23 @@ function h(tag, attrs, ...kids) {
 }
 const ar = (text, cls = 'ar') => h('p', { class: cls, lang: 'ar', dir: 'rtl' }, text);
 const en = (text, cls = 'en') => h('p', { class: cls, lang: 'en', dir: 'ltr' }, text);
+// Interface text that is already in the current language (from t()).
+const trCls = (cls) => cls.split(' ').map((c) => (c === 'en' ? 'tr' : c)).join(' ');
+const say = (text, cls = 'en') => (isAr() ? h('p', { class: trCls(cls), lang: 'ar', dir: 'rtl' }, text) : en(text, cls));
+// English content text: the Arabic translation when the Arabic view is on and
+// one exists, otherwise the English as written.
+function cx(english, cls = 'en') {
+  const a = tc(english);
+  return a ? h('p', { class: trCls(cls), lang: 'ar', dir: 'rtl' }, a) : en(english, cls);
+}
+const cxs = (english) => tc(english) || english; // same, as a plain string
+// A title in the current language (content keeps both).
+const titleOf = (o) => (isAr() && o.title_ar ? o.title_ar : o.title_en);
+// A list row label: English + Arabic, or Arabic only in the Arabic view.
+function rowLabel(titleEn, titleAr, extra = []) {
+  if (isAr()) return [h('span', { class: 'row-en row-main-ar', lang: 'ar', dir: 'rtl' }, titleAr || titleEn, ...extra)];
+  return [h('span', { class: 'row-en' }, titleEn, ...extra), titleAr ? h('span', { class: 'row-ar', lang: 'ar', dir: 'rtl' }, titleAr) : null];
+}
 const btn = (label, onclick, cls = 'btn', extra = {}) => h('button', { type: 'button', class: cls, onclick, ...extra }, label);
 const $ = (sel) => document.querySelector(sel);
 
@@ -64,7 +88,7 @@ function saveItinerary() { return app.itinerary ? app.store.save('itinerary', ap
 function showSaveError(ns, e) {
   const bar = $('#save-warning');
   bar.hidden = false;
-  bar.textContent = `Not saved: your last change (${ns}) could not be stored on this phone (${e && e.message ? e.message : 'storage error'}). Do not rely on the counter until this warning disappears.`;
+  bar.textContent = t('Not saved: your last change ({ns}) could not be stored on this phone ({err}). Do not rely on the counter until this warning disappears.', { ns, err: e && e.message ? e.message : 'storage error' });
 }
 function clearSaveError() { const bar = $('#save-warning'); if (bar && !app.store.saveFailed) bar.hidden = true; }
 
@@ -74,6 +98,27 @@ function applySettings() {
   root.style.setProperty('--ar-scale', String(app.settings.arabicScale));
   if (app.settings.theme === 'system') root.removeAttribute('data-theme');
   else root.setAttribute('data-theme', app.settings.theme);
+  setLang(app.settings.lang);
+  root.lang = isAr() ? 'ar' : 'en';
+  root.dir = isAr() ? 'rtl' : 'ltr';
+  document.title = t('Umrah & Madinah companion');
+  const back = $('#back-btn'); if (back) { back.textContent = isAr() ? `${t('Back')} ›` : `‹ ${t('Back')}`; back.setAttribute('aria-label', t('Back')); }
+  const home = $('#home-link'); if (home) { home.textContent = t('Home'); home.setAttribute('aria-label', t('Home')); }
+  const ub = $('#update-banner-text'); if (ub) ub.textContent = t('Update available.');
+  const ubb = $('#update-banner-btn'); if (ubb) ubb.textContent = t('Details');
+}
+
+function setLanguage(v) {
+  app.settings.lang = v === 'ar' ? 'ar' : 'en';
+  applySettings();
+  saveSettings();
+  refresh();
+}
+function langSwitch(id) {
+  const cur = isAr() ? 'ar' : 'en';
+  return h('div', { class: 'segmented lang-switch', role: 'group', 'aria-label': 'Language / اللغة', id },
+    ...[['en', 'English', 'en', 'ltr'], ['ar', 'العربية', 'ar', 'rtl']].map(([v, l, lang, dir]) =>
+      btn(l, () => setLanguage(v), `btn seg${cur === v ? ' on' : ''}`, { 'aria-pressed': String(cur === v), lang, dir, id: `${id}-${v}` })));
 }
 
 // ---------------------------------------------------------------- routing
@@ -124,18 +169,18 @@ function render() {
   const [kind, id] = r.split('/');
   const back = $('#back-btn');
   back.hidden = kind === 'home';
-  let title = 'Umrah & Madinah';
+  let title = t('Umrah & Madinah');
   let view;
   switch (kind) {
     case 'home': view = viewHome(); break;
-    case 'journey': view = viewJourney(); title = 'My journey'; break;
-    case 'section': view = viewSection(id); title = findSection(app.content, id).title_en; break;
-    case 'screen': view = viewScreen(id); title = findScreen(app.content, id).title_en; break;
-    case 'step': view = viewStep(id); title = 'Perform Umrah'; break;
-    case 'counter': view = viewCounter(id); title = LABEL[id].name; break;
-    case 'extra': view = viewExtra(); title = 'Extra tawaf'; break;
-    case 'duas': view = viewDuas(); title = 'My duas'; break;
-    case 'settings': view = viewSettings(); title = 'Settings'; break;
+    case 'journey': view = viewJourney(); title = t('My journey'); break;
+    case 'section': view = viewSection(id); title = titleOf(findSection(app.content, id)); break;
+    case 'screen': view = viewScreen(id); title = titleOf(findScreen(app.content, id)); break;
+    case 'step': view = viewStep(id); title = t('Perform Umrah'); break;
+    case 'counter': view = viewCounter(id); title = L(id).name; break;
+    case 'extra': view = viewExtra(); title = t('Extra tawaf'); break;
+    case 'duas': view = viewDuas(); title = t('My duas'); break;
+    case 'settings': view = viewSettings(); title = t('Settings'); break;
     default: view = viewHome();
   }
   $('#title').textContent = title;
@@ -147,7 +192,13 @@ function render() {
 // Re-render the current route without scrolling (used after in-place actions).
 function refresh() { render.keepScroll = true; render(); }
 
+// note is English content text (translated in the Arabic view when available).
 function header(titleEn, titleAr, note) {
+  if (isAr()) {
+    return h('header', { class: 'page-head' },
+      h('h1', { class: 'h-ar h-main-ar', lang: 'ar', dir: 'rtl' }, titleAr || titleEn),
+      note ? cx(note, 'page-note') : null);
+  }
   return h('header', { class: 'page-head' },
     h('h1', { class: 'h-en' }, titleEn),
     titleAr ? ar(titleAr, 'h-ar') : null,
@@ -155,10 +206,12 @@ function header(titleEn, titleAr, note) {
 }
 
 // ---------------------------------------------------------------- items
-function typeChip(t) {
-  const label = app.content.type_labels[t] || t;
-  return h('span', { class: `chip chip-${t}` }, label);
+function typeChip(type) {
+  const label = app.content.type_labels[type] || type;
+  return h('span', { class: `chip chip-${type}` }, cxs(label));
 }
+
+const NARRATED = new Set(['quran', 'hadith', 'athar']);
 
 function renderItem(item, ctx = {}) {
   const g = app.settings.gender;
@@ -166,29 +219,50 @@ function renderItem(item, ctx = {}) {
   if (item.t === 'personal' && item.prompt) return renderPersonalPrompt(item, ctx);
   const text = item.ar ? arabicFor(item, g) : null;
   const chips = h('div', { class: 'chips' }, typeChip(item.t),
-    item.repeat ? h('span', { class: 'chip chip-repeat', dir: 'ltr' }, item.repeat) : null,
-    item.excerpt ? h('span', { class: 'chip' }, 'Excerpt') : null,
-    item.verify_quran ? h('span', { class: 'chip chip-verify' }, 'Quran wording: verify') : null);
+    item.repeat ? h('span', { class: 'chip chip-repeat', dir: 'auto' }, cxs(item.repeat)) : null,
+    item.excerpt ? h('span', { class: 'chip' }, t('Excerpt')) : null,
+    item.verify_quran ? h('span', { class: 'chip chip-verify' }, t('Quran wording: verify')) : null);
   // Female English meaning, only if the content supplies one (never invented).
   const enText = g === 'f' && item.gender_alt && typeof item.gender_alt.en_f === 'string' ? item.gender_alt.en_f : item.en;
   const art = h('article', { class: `item t-${item.t}` }, chips);
+  const refP = (r) => h('p', { class: 'ref', dir: isAr() ? 'rtl' : 'ltr' }, cxs(r));
   if (text) {
     art.append(ar(text));
-    if (item.evening_ar) art.append(h('p', { class: 'sub' }, 'Evening'), ar(item.evening_ar));
+    if (item.evening_ar) art.append(h('p', { class: 'sub' }, t('Evening')), ar(item.evening_ar));
     const more = [];
-    if (enText) more.push(en(enText));
-    if (item.note) more.push(en(item.note, 'note'));
-    if (item.ref) more.push(h('p', { class: 'ref', dir: 'ltr' }, item.ref));
-    if (more.length) art.append(h('details', { class: 'more' }, h('summary', null, 'Meaning and reference'), ...more));
+    // The Arabic view shows the Arabic wording itself, so the English meaning is left out.
+    if (enText && !isAr()) more.push(en(enText));
+    if (item.note) more.push(cx(item.note, 'note'));
+    if (item.ref) more.push(refP(item.ref));
+    if (more.length) art.append(h('details', { class: 'more' }, h('summary', null, isAr() ? t('Reference') : t('Meaning and reference')), ...more));
   } else {
-    if (enText) art.append(en(enText, 'en lead'));
-    if (item.note) art.append(en(item.note, 'note'));
-    if (item.ref) art.append(h('details', { class: 'more' }, h('summary', null, 'Reference'), h('p', { class: 'ref', dir: 'ltr' }, item.ref)));
+    if (enText) {
+      const tr = tc(enText);
+      // A Quran/hadith/athar item that has no Arabic wording in the content is
+      // shown in Arabic only as a translated meaning, and says so.
+      if (tr && NARRATED.has(item.t)) chips.append(h('span', { class: 'chip chip-meaning' }, t('Meaning, not the original wording')));
+      art.append(cx(enText, 'en lead'));
+    }
+    if (item.note) art.append(cx(item.note, 'note'));
+    if (item.ref) art.append(h('details', { class: 'more' }, h('summary', null, t('Reference')), refP(item.ref)));
   }
   return art;
 }
 
-function renderItems(items, ctx) { return (items || []).map((it, i) => renderItem(it, { ...ctx, index: i })).filter(Boolean); }
+// Included items (t: 'include') are shown in full where they stand. Every
+// other item keeps its own index, so notes typed on a screen keep their key.
+function renderItems(items, ctx) {
+  const out = [];
+  (items || []).forEach((it, i) => {
+    if (it && it.t === 'include') {
+      for (const x of expandItems(app.content, [it])) { const el = renderItem(x, { ...ctx, index: `inc-${it.screen}` }); if (el) out.push(el); }
+      return;
+    }
+    const el = renderItem(it, { ...ctx, index: i });
+    if (el) out.push(el);
+  });
+  return out;
+}
 
 // Personal prompt with N free-text fields (stored with personal duas, on this phone only).
 function renderPersonalPrompt(item, ctx) {
@@ -198,10 +272,10 @@ function renderPersonalPrompt(item, ctx) {
   for (let i = 0; i < item.fields; i++) {
     const id = `note-${key}-${i}`;
     fields.push(h('label', { class: 'field', for: id },
-      h('span', { class: 'field-label' }, `${i + 1}.`),
+      h('span', { class: 'field-label' }, `${num(i + 1)}.`),
       h('input', {
         id, type: 'text', dir: 'auto', autocomplete: 'off', value: values[i] || '', maxlength: 2000,
-        'aria-label': `${item.prompt} ${i + 1}`,
+        'aria-label': `${cxs(item.prompt)} ${i + 1}`,
         oninput: (e) => {
           const arr = (app.duas.notes[key] || []).slice();
           while (arr.length < item.fields) arr.push('');
@@ -212,9 +286,9 @@ function renderPersonalPrompt(item, ctx) {
       })));
   }
   return h('article', { class: 'item t-personal' },
-    h('div', { class: 'chips' }, typeChip('personal'), h('span', { class: 'chip' }, 'Only on this phone')),
-    h('h3', { class: 'prompt' }, item.prompt),
-    item.suggest_ar ? h('div', { class: 'suggest' }, h('span', { class: 'sub' }, 'Suggestions:'),
+    h('div', { class: 'chips' }, typeChip('personal'), h('span', { class: 'chip' }, t('Only on this phone'))),
+    h('h3', { class: 'prompt', dir: 'auto' }, cxs(item.prompt)),
+    item.suggest_ar ? h('div', { class: 'suggest' }, h('span', { class: 'sub' }, t('Suggestions:')),
       ...item.suggest_ar.map((s) => h('span', { class: 'chip chip-ar', lang: 'ar', dir: 'rtl' }, s))) : null,
     ...fields);
 }
@@ -230,40 +304,41 @@ function routeForStep(step) {
   return `step/${step.id}`;
 }
 function counterSummary(c, kind) {
-  const L = LABEL[kind];
-  if (c.completed >= 7) return `All 7 ${L.unitLower}s completed`;
+  const W = L(kind);
+  if (c.completed >= 7) return t('All 7 {units} completed', { units: t(`${LABEL[kind].unitLower}s`) });
   const a = C.activeCircuit(c);
-  return `${L.unit} ${a} of 7 · ${c.completed} completed${c.paused ? ' · paused' : ''}`;
+  return t('{Unit} {n} of 7 · {done} completed', { Unit: W.unit, n: a, done: c.completed }) + (c.paused ? t(' · paused') : '');
 }
 
 function viewHome() {
   const u = app.progress.umrah;
   const wrap = h('div', { class: 'home' });
+  wrap.append(langSwitch('home-lang'));
   wrap.append(h('header', { class: 'home-head' },
     ar('لَبَّيْكَ اللَّهُمَّ عُمْرَةً', 'h-ar hero-ar'),
-    h('h1', { class: 'h-en' }, 'Umrah & Madinah companion'),
-    en(app.content.trip, 'page-note')));
+    isAr() ? null : h('h1', { class: 'h-en' }, 'Umrah & Madinah companion'),
+    cx(app.content.trip, 'page-note')));
 
   // Next step card
   if (u.status === 'active') {
     const step = nextUmrahStep();
     if (step) {
-      let detail = `Step ${step.step} of 11 · ${step.title_en}`;
+      let detail = t('Step {n} of 11 · {title}', { n: step.step, title: titleOf(step) });
       if (step.themes) detail += ` · ${counterSummary(u[step.themes], step.themes)}`;
-      wrap.append(h('section', { class: 'next-card', 'aria-label': 'Resume Umrah' },
-        h('p', { class: 'next-kicker' }, 'Umrah in progress'),
+      wrap.append(h('section', { class: 'next-card', 'aria-label': t('Resume Umrah') },
+        h('p', { class: 'next-kicker' }, t('Umrah in progress')),
         h('p', { class: 'next-detail' }, detail),
-        btn(step.themes ? 'Resume Umrah' : 'Next step', () => go(routeForStep(step)), 'btn btn-primary btn-big', { id: 'resume-umrah' })));
+        btn(step.themes ? t('Resume Umrah') : t('Next step'), () => go(routeForStep(step)), 'btn btn-primary btn-big', { id: 'resume-umrah' })));
     } else {
-      wrap.append(h('section', { class: 'next-card' }, h('p', { class: 'next-detail' }, 'All Umrah steps are marked done.'),
-        btn('Review steps', () => go('section/umrah'), 'btn')));
+      wrap.append(h('section', { class: 'next-card' }, h('p', { class: 'next-detail' }, t('All Umrah steps are marked done.')),
+        btn(t('Review steps'), () => go('section/umrah'), 'btn')));
     }
   }
   if (C.inProgress(app.progress.voluntary) && app.progress.voluntary.completed < 7) {
     wrap.append(h('section', { class: 'next-card alt' },
-      h('p', { class: 'next-kicker' }, 'Extra tawaf in progress'),
+      h('p', { class: 'next-kicker' }, t('Extra tawaf in progress')),
       h('p', { class: 'next-detail' }, counterSummary(app.progress.voluntary, 'voluntary')),
-      btn('Resume extra tawaf', () => go('counter/voluntary'), 'btn btn-primary')));
+      btn(t('Resume extra tawaf'), () => go('counter/voluntary'), 'btn btn-primary')));
   }
 
   const tiles = [
@@ -276,9 +351,10 @@ function viewHome() {
     ['duas', 'My duas', 'أدعيتي'],
     ['settings', 'Settings', 'الإعدادات'],
   ];
-  wrap.append(h('nav', { class: 'tiles', 'aria-label': 'Main navigation' },
-    ...tiles.map(([r, t, a]) => h('a', { class: 'tile', href: `#/${r}` },
-      h('span', { class: 'tile-en' }, t), h('span', { class: 'tile-ar', lang: 'ar', dir: 'rtl' }, a)))));
+  wrap.append(h('nav', { class: 'tiles', 'aria-label': t('Main navigation') },
+    ...tiles.map(([r, te, ta]) => h('a', { class: 'tile', href: `#/${r}` },
+      isAr() ? h('span', { class: 'tile-en tile-main-ar', lang: 'ar', dir: 'rtl' }, ta)
+        : [h('span', { class: 'tile-en' }, te), h('span', { class: 'tile-ar', lang: 'ar', dir: 'rtl' }, ta)]))));
   wrap.append(statusLine());
   return wrap;
 }
@@ -287,17 +363,19 @@ function statusLine() {
   return h('p', { class: 'status-line' },
     h('span', { class: `pill sw-${app.sw.state}`, id: 'sw-pill' }, swLabel()),
     ' ',
-    h('span', { class: 'muted' }, `Content ${app.content.version} · religious review in progress`));
+    h('span', { class: 'muted' }, t('Content {v} · religious review in progress', { v: app.content.version })),
+    isAr() ? h('span', { class: 'muted block' }, t('The Arabic translation of the guidance is a draft under review.')) : null);
 }
 function swLabel() {
-  return {
+  const k = {
     checking: 'Checking offline status…',
     preparing: 'Preparing offline content…',
     ready: 'Offline ready',
     failed: 'Offline preparation failed',
     update: 'Update available',
     unsupported: 'Offline mode not supported in this browser',
-  }[app.sw.state] || app.sw.state;
+  }[app.sw.state];
+  return k ? t(k) : app.sw.state;
 }
 
 // ---------------------------------------------------------------- sections & screens
@@ -307,14 +385,13 @@ function viewSection(id) {
   const g = app.settings.gender;
   return h('div', null, header(sec.title_en, sec.title_ar, sec.note),
     h('ul', { class: 'list' }, ...sec.screens.filter((s) => screenVisible(s, g)).map((s) =>
-      h('li', null, h('a', { class: 'row', href: `#/screen/${s.id}` },
-        h('span', { class: 'row-en' }, s.title_en), h('span', { class: 'row-ar', lang: 'ar', dir: 'rtl' }, s.title_ar))))));
+      h('li', null, h('a', { class: 'row', href: `#/screen/${s.id}` }, ...rowLabel(s.title_en, s.title_ar))))));
 }
 
 function viewScreen(id) {
   const sc = findScreen(app.content, id);
   if (!screenVisible(sc, app.settings.gender)) {
-    return h('div', null, header(sc.title_en, sc.title_ar), en('This screen is for the other gender setting. Change it in Settings to view it.'));
+    return h('div', null, header(sc.title_en, sc.title_ar), say(t('This screen is for the other gender setting. Change it in Settings to view it.')));
   }
   if (sc.themes) return viewThemesReference(sc);
   return h('div', null, header(sc.title_en, sc.title_ar, sc.note), ...renderItems(sc.items, { screenId: sc.id }));
@@ -324,10 +401,10 @@ function viewScreen(id) {
 function viewThemesReference(sc) {
   const kind = sc.themes;
   return h('div', null, header(sc.title_en, sc.title_ar, app.content.themes_note),
-    en('Reference only. Counting happens in Perform Umrah.', 'page-note'),
-    ...themeList(app.content, kind).map((t) => h('details', { class: 'theme-ref' },
-      h('summary', null, `${LABEL[kind].unit} ${t.n}${t.dir ? ` · ${t.dir}` : ''} · ${t.title_en}`),
-      renderTheme(t, kind))));
+    say(t('Reference only. Counting happens in Perform Umrah.'), 'page-note'),
+    ...themeList(app.content, kind).map((th) => h('details', { class: 'theme-ref' },
+      h('summary', null, `${L(kind).unit} ${num(th.n)}${th.dir ? ` · ${cxs(th.dir)}` : ''} · ${titleOf(th)}`),
+      renderTheme(th, kind))));
 }
 
 // ---------------------------------------------------------------- Umrah
@@ -343,35 +420,34 @@ function viewUmrahSection() {
   const g = app.settings.gender;
   const wrap = h('div', null, header(sec.title_en, sec.title_ar, sec.note));
   if (u.status === 'not_started') {
-    wrap.append(btn('Start the Umrah guide at step 1', () => { markUmrahActive(); u.currentStep = steps[0].id; saveProgress(); go(routeForStep(steps[0])); }, 'btn btn-primary btn-big', { id: 'start-umrah' }),
-      en('Starting the guide does not mark any step done. You mark each step yourself.', 'page-note'));
+    wrap.append(btn(t('Start the Umrah guide at step 1'), () => { markUmrahActive(); u.currentStep = steps[0].id; saveProgress(); go(routeForStep(steps[0])); }, 'btn btn-primary btn-big', { id: 'start-umrah' }),
+      say(t('Starting the guide does not mark any step done. You mark each step yourself.'), 'page-note'));
   } else if (next) {
-    wrap.append(btn(`Resume: step ${next.step} · ${next.title_en}`, () => go(routeForStep(next)), 'btn btn-primary btn-big', { id: 'resume-umrah' }));
+    wrap.append(btn(t('Resume: step {n} · {title}', { n: next.step, title: titleOf(next) }), () => go(routeForStep(next)), 'btn btn-primary btn-big', { id: 'resume-umrah' }));
   } else {
-    wrap.append(h('p', { class: 'done-banner' }, 'All steps marked done.'));
+    wrap.append(h('p', { class: 'done-banner' }, t('All steps marked done.')));
   }
   wrap.append(h('ol', { class: 'list steps' }, ...steps.map((s) => {
     const done = !!u.stepsDone[s.id];
     const isNext = next && next.id === s.id && u.status !== 'not_started';
-    let extra = '';
-    if (s.themes) extra = ` · ${u[s.themes].completed}/7`;
+    const extra = s.themes ? ` · ${num(u[s.themes].completed)}/${num(7)}` : '';
+    const flags = [done ? h('span', { class: 'sr-only' }, t(' (done)')) : null, isNext ? h('span', { class: 'badge' }, t('Next')) : null];
+    const [first, second] = rowLabel(`${s.title_en}${extra}`, `${s.title_ar}${extra}`, flags);
     return h('li', null, h('a', { class: `row step${done ? ' done' : ''}${isNext ? ' next' : ''}`, href: `#/${routeForStep(s)}` },
-      h('span', { class: 'step-no', 'aria-hidden': 'true' }, done ? '✓' : String(s.step)),
-      h('span', { class: 'row-en' }, `${s.title_en}${extra}`, done ? h('span', { class: 'sr-only' }, ' (done)') : null, isNext ? h('span', { class: 'badge' }, 'Next') : null),
-      h('span', { class: 'row-ar', lang: 'ar', dir: 'rtl' }, s.title_ar)));
+      h('span', { class: 'step-no', 'aria-hidden': 'true' }, done ? '✓' : num(s.step)), first, second));
   })));
   const others = sec.screens.filter((s) => !Number.isInteger(s.step) && screenVisible(s, g));
   if (others.length) {
-    wrap.append(h('h2', { class: 'h2' }, 'Also'), h('ul', { class: 'list' }, ...others.map((s) =>
-      h('li', null, h('a', { class: 'row', href: `#/screen/${s.id}` }, h('span', { class: 'row-en' }, s.title_en), h('span', { class: 'row-ar', lang: 'ar', dir: 'rtl' }, s.title_ar))))));
+    wrap.append(h('h2', { class: 'h2' }, t('Also')), h('ul', { class: 'list' }, ...others.map((s) =>
+      h('li', null, h('a', { class: 'row', href: `#/screen/${s.id}` }, ...rowLabel(s.title_en, s.title_ar))))));
   }
   wrap.append(excludedBlock());
   return wrap;
 }
 
 function excludedBlock() {
-  return h('details', { class: 'more excluded-block' }, h('summary', null, 'Not included, and why'),
-    h('ul', { class: 'plain' }, ...(app.content.excluded || []).map((x) => h('li', null, x))));
+  return h('details', { class: 'more excluded-block' }, h('summary', null, t('Not included, and why')),
+    h('ul', { class: 'plain' }, ...(app.content.excluded || []).map((x) => h('li', { dir: 'auto' }, cxs(x)))));
 }
 
 function viewStep(id) {
@@ -386,31 +462,31 @@ function viewStep(id) {
   const nxt = steps[idx + 1];
   const isLast = !nxt;
   const wrap = h('div', null,
-    h('p', { class: 'kicker' }, `Step ${s.step} of ${steps.length}`),
+    h('p', { class: 'kicker' }, t('Step {n} of {total}', { n: s.step, total: steps.length })),
     header(s.title_en, s.title_ar, s.note),
     ...renderItems(s.items, { screenId: s.id }));
-  const ctl = h('section', { class: 'step-ctl', 'aria-label': 'Step progress' });
+  const ctl = h('section', { class: 'step-ctl', 'aria-label': t('Step progress') });
   if (done) {
-    ctl.append(h('p', { class: 'done-banner' }, `✓ Step ${s.step} marked done`));
-    if (nxt) ctl.append(btn(`Next: step ${nxt.step} · ${nxt.title_en}`, () => go(routeForStep(nxt)), 'btn btn-primary btn-big'));
-    ctl.append(btn('Mark as not done', async () => {
-      if (!(await confirmDialog({ title: 'Mark as not done?', body: `Step ${s.step} will be shown as not done. Nothing else changes.`, ok: 'Mark not done' }))) return;
+    ctl.append(h('p', { class: 'done-banner' }, t('✓ Step {n} marked done', { n: s.step })));
+    if (nxt) ctl.append(btn(t('Next: step {n} · {title}', { n: nxt.step, title: titleOf(nxt) }), () => go(routeForStep(nxt)), 'btn btn-primary btn-big'));
+    ctl.append(btn(t('Mark as not done'), async () => {
+      if (!(await confirmDialog({ title: t('Mark as not done?'), body: t('Step {n} will be shown as not done. Nothing else changes.', { n: s.step }), ok: t('Mark not done') }))) return;
       delete u.stepsDone[s.id];
       if (u.status === 'complete') { u.status = 'active'; u.completedAt = null; }
       saveProgress(); refresh();
     }, 'btn btn-quiet'));
   } else {
-    ctl.append(btn(isLast ? 'Mark hair done · Umrah complete' : `Mark step ${s.step} done`, async () => {
-      if (isLast && !(await confirmDialog({ title: 'Mark Umrah complete?', body: 'Mark the final step done only after the hair has been shaved or shortened.', ok: 'Yes, mark complete' }))) return;
+    ctl.append(btn(isLast ? t('Mark hair done · Umrah complete') : t('Mark step {n} done', { n: s.step }), async () => {
+      if (isLast && !(await confirmDialog({ title: t('Mark Umrah complete?'), body: t('Mark the final step done only after the hair has been shaved or shortened.'), ok: t('Yes, mark complete') }))) return;
       markUmrahActive();
       u.stepsDone[s.id] = new Date().toISOString();
       u.currentStep = nxt ? nxt.id : s.id;
       if (isLast) { u.status = 'complete'; u.completedAt = new Date().toISOString(); }
       saveProgress(); refresh();
     }, 'btn btn-primary btn-big', { id: 'mark-step' }));
-    if (nxt) ctl.append(btn(`Look ahead: step ${nxt.step} (does not mark this step)`, () => go(routeForStep(nxt)), 'btn btn-quiet'));
+    if (nxt) ctl.append(btn(t('Look ahead: step {n} (does not mark this step)', { n: nxt.step }), () => go(routeForStep(nxt)), 'btn btn-quiet'));
   }
-  if (prev) ctl.append(btn(`Back: step ${prev.step}`, () => go(routeForStep(prev)), 'btn btn-quiet'));
+  if (prev) ctl.append(btn(t('Back: step {n}', { n: prev.step }), () => go(routeForStep(prev)), 'btn btn-quiet'));
   wrap.append(ctl);
   return wrap;
 }
@@ -437,64 +513,67 @@ function laterStageConfirmed(kind) {
 
 function viewCounter(kind) {
   const c = counterOf(kind);
-  const L = LABEL[kind];
+  const W = L(kind);
   const active = C.activeCircuit(c);
   const blocked = C.completeBlockedReason(c);
   const tk = themeKindFor(kind);
   const themes = tk === 'none' ? [] : themeList(app.content, tk);
-  const viewedTheme = themes.find((t) => t.n === c.viewed) || null;
+  const viewedTheme = themes.find((th) => th.n === c.viewed) || null;
   const g = app.settings.gender;
   const isTawaf = kind !== 'sai';
   const steps = umrahSteps(app.content);
-  const step = steps.find((s) => s.id === L.stepId);
+  const step = steps.find((s) => s.id === W.stepId);
+  const unitsDone = t(`${LABEL[kind].unitLower}s`);
 
   const wrap = h('div', { class: `counter counter-${kind}` });
 
   // --- header: active circuit (not the viewed theme)
-  const headText = active ? `${L.name} · ${L.unit} ${active} of 7` : `${L.name} · all 7 ${L.unitLower}s completed`;
-  const dirText = kind === 'sai' && active ? themeList(app.content, 'sai').find((t) => t.n === active)?.dir : null;
+  const headText = active ? t('{name} · {Unit} {n} of 7', { name: W.name, Unit: W.unit, n: active }) : t('{name} · all 7 {units} completed', { name: W.name, units: unitsDone });
+  const dirRaw = kind === 'sai' && active ? themeList(app.content, 'sai').find((th) => th.n === active)?.dir : null;
   wrap.append(h('section', { class: `counter-head${c.paused ? ' is-paused' : ''}`, 'aria-live': 'polite' },
-    step ? h('p', { class: 'kicker' }, `Step ${step.step} of 11`) : (kind === 'voluntary' ? h('p', { class: 'kicker' }, `Extra tawaf #${c.round} · separate from your Umrah`) : null),
+    step ? h('p', { class: 'kicker' }, t('Step {n} of 11', { n: step.step })) : (kind === 'voluntary' ? h('p', { class: 'kicker' }, t('Extra tawaf #{n} · separate from your Umrah', { n: c.round })) : null),
     h('h1', { class: 'active-circuit', id: 'active-circuit', dataset: { active: active ?? 'done', completed: c.completed } }, headText),
-    dirText ? h('p', { class: 'direction', id: 'direction' }, dirText) : null,
-    h('p', { class: 'counter-sub', id: 'completed-count' }, `Completed: ${c.completed} of 7${c.paused ? ' · PAUSED' : ''}`),
+    dirRaw ? h('p', { class: 'direction', id: 'direction' }, cxs(dirRaw)) : null,
+    h('p', { class: 'counter-sub', id: 'completed-count' }, t('Completed: {done} of 7', { done: c.completed }) + (c.paused ? t(' · PAUSED') : '')),
     dots(c, kind)));
 
   // --- previewing banner, directly under the header so it is always seen
   if (themes.length && active && c.viewed !== active) {
     wrap.append(h('section', { class: 'preview-banner', id: 'preview-banner', role: 'status' },
-      en(`Previewing ${L.unitLower} ${c.viewed}. Counter unchanged: ${c.completed} completed, active ${L.unitLower} ${active}.`, 'en'),
-      btn(`Return to active ${L.unitLower} ${active}`, () => { setCounter(kind, C.returnToActive(counterOf(kind))); saveProgress(); refresh(); }, 'btn btn-primary btn-big', { id: 'return-active' })));
+      say(t('Previewing {unit} {v}. Counter unchanged: {done} completed, active {unit} {n}.', { unit: W.unitLower, v: c.viewed, done: c.completed, n: active }), 'en'),
+      btn(t('Return to active {unit} {n}', { unit: W.unitLower, n: active }), () => { setCounter(kind, C.returnToActive(counterOf(kind))); saveProgress(); refresh(); }, 'btn btn-primary btn-big', { id: 'return-active' })));
   }
 
   // --- paused panel
   if (c.paused) {
     const pauseItem = getRef(app.content, isTawaf ? 'tawafPause' : 'saiPause');
     wrap.append(h('section', { class: 'pause-panel', id: 'pause-panel', role: 'status' },
-      h('h2', { class: 'h2' }, 'Paused for salah'),
-      en(`${L.unit} ${active} is not counted. Completed stays at ${c.completed}.`, 'en lead'),
+      h('h2', { class: 'h2' }, t('Paused for salah')),
+      say(t('{Unit} {n} is not counted. Completed stays at {done}.', { Unit: W.unit, n: active, done: c.completed }), 'en lead'),
       pauseItem ? renderItem(pauseItem) : null));
   }
 
   // --- completion panel
   if (c.completed >= 7) {
     const panel = h('section', { class: 'complete-panel', id: 'complete-panel' },
-      h('h2', { class: 'h2' }, `All 7 ${L.unitLower}s completed`));
+      h('h2', { class: 'h2' }, t('All 7 {units} completed', { units: unitsDone })));
     if (kind === 'voluntary') {
-      panel.append(en('Pray two rak\'ahs when done (see Extra tawaf).', 'en'),
-        btn('Start new voluntary tawaf', async () => {
-          if (!(await confirmDialog({ title: 'Start a new extra tawaf?', body: 'The counter starts again at 0. Your Umrah record is not affected.', ok: 'Start new' }))) return;
+      // The two rak'ahs after tawaf, shown here in full (no need to go elsewhere).
+      panel.append(say(t('Pray two rak\'ahs when done:'), 'en'),
+        h('div', { class: 'reminders', id: 'rakah-after-tawaf' }, renderItem(getRef(app.content, 'maqamVerse')), renderItem(getRef(app.content, 'maqamRakahs'))),
+        btn(t('Start new voluntary tawaf'), async () => {
+          if (!(await confirmDialog({ title: t('Start a new extra tawaf?'), body: t('The counter starts again at 0. Your Umrah record is not affected.'), ok: t('Start new') }))) return;
           app.progress.voluntary = C.startNewVoluntary(app.progress.voluntary);
           saveProgress(); refresh();
         }, 'btn btn-primary btn-big', { id: 'new-voluntary' }),
-        btn('Back to Extra tawaf', () => go('extra'), 'btn'));
+        btn(t('Back to Extra tawaf'), () => go('extra'), 'btn'));
     } else {
       const nextStep = steps[steps.indexOf(step) + 1];
       const confirmed = !!app.progress.umrah.stepsDone[step.id];
-      panel.append(en(kind === 'tawaf'
-        ? 'Tawaf counted. Your Umrah is not finished yet: the next steps are the two rak\'ahs, Zamzam and sa\'i.'
-        : 'Sa\'i counted. Your Umrah is not finished yet: the last step is the hair.', 'en'));
-      panel.append(btn(confirmed ? `Go to step ${nextStep.step} · ${nextStep.title_en}` : `Continue to step ${nextStep.step} · ${nextStep.title_en}`, () => {
+      panel.append(say(kind === 'tawaf'
+        ? t('Tawaf counted. Your Umrah is not finished yet: the next steps are the two rak\'ahs, Zamzam and sa\'i.')
+        : t('Sa\'i counted. Your Umrah is not finished yet: the last step is the hair.'), 'en'));
+      panel.append(btn(t(confirmed ? 'Go to step {n} · {title}' : 'Continue to step {n} · {title}', { n: nextStep.step, title: titleOf(nextStep) }), () => {
         if (!confirmed) {
           app.progress.umrah.stepsDone[step.id] = new Date().toISOString();
           app.progress.umrah.currentStep = nextStep.id;
@@ -507,13 +586,13 @@ function viewCounter(kind) {
   }
 
   // --- themes note
-  wrap.append(en(app.content.themes_note, 'themes-note'));
+  wrap.append(cx(app.content.themes_note, 'themes-note'));
 
   // --- voluntary theme choice
   if (kind === 'voluntary') {
-    wrap.append(h('div', { class: 'segmented', role: 'group', 'aria-label': 'Themes to show' },
+    wrap.append(h('div', { class: 'segmented', role: 'group', 'aria-label': t('Themes to show') },
       ...[['tawaf', 'Tawaf themes'], ['sai', "Sa'i themes"], ['none', 'None']].map(([v, l]) =>
-        btn(l, () => { app.progress.view.volThemes = v; saveProgress(); refresh(); }, `btn seg${tk === v ? ' on' : ''}`, { 'aria-pressed': String(tk === v) }))));
+        btn(t(l), () => { app.progress.view.volThemes = v; saveProgress(); refresh(); }, `btn seg${tk === v ? ' on' : ''}`, { 'aria-pressed': String(tk === v) }))));
   }
 
   // --- sunnah reminders for men (Umrah tawaf / sa'i only)
@@ -525,17 +604,20 @@ function viewCounter(kind) {
 
   // --- lower count guidance (tawaf only; not applied to sa'i)
   if (isTawaf) {
-    wrap.append(h('details', { class: 'more doubt' }, h('summary', null, 'Unsure of the count?'),
+    wrap.append(h('details', { class: 'more doubt' }, h('summary', null, t('Unsure of the count?')),
       renderItem(getRef(app.content, 'tawafLowerCount')),
-      en('The app never changes the count by itself. If you decide on a lower number, use “Undo last completed” below.', 'note')));
+      say(t('The app never changes the count by itself. If you decide on a lower number, use “Undo last completed” below.'), 'note')));
   }
 
   // --- theme pager + previewing banner
   if (themes.length) {
-    wrap.append(h('nav', { class: 'pager', 'aria-label': `${L.unit} themes` },
-      btn('‹', () => view(c.viewed - 1), 'btn pager-arrow', { 'aria-label': `Previous ${L.unitLower} theme`, disabled: c.viewed <= 1 }),
-      h('span', { class: 'pager-label', id: 'viewed-label' }, `${L.unit} ${c.viewed} theme`),
-      btn('›', () => view(c.viewed + 1), 'btn pager-arrow', { 'aria-label': `Next ${L.unitLower} theme`, disabled: c.viewed >= 7 })));
+    // ‹ › are mirrored by the browser in right-to-left text, so the same
+    // characters point the right way in both languages.
+    const [prevGlyph, nextGlyph] = ['‹', '›'];
+    wrap.append(h('nav', { class: 'pager', 'aria-label': t('{Unit} themes', { Unit: W.unit }) },
+      btn(prevGlyph, () => view(c.viewed - 1), 'btn pager-arrow', { 'aria-label': t('Previous {unit} theme', { unit: W.unitLower }), disabled: c.viewed <= 1 }),
+      h('span', { class: 'pager-label', id: 'viewed-label' }, t('{Unit} {n} theme', { Unit: W.unit, n: c.viewed })),
+      btn(nextGlyph, () => view(c.viewed + 1), 'btn pager-arrow', { 'aria-label': t('Next {unit} theme', { unit: W.unitLower }), disabled: c.viewed >= 7 })));
     if (viewedTheme) wrap.append(h('section', { class: 'theme', id: 'theme', dataset: { n: viewedTheme.n } }, renderTheme(viewedTheme, tk)));
   }
 
@@ -547,52 +629,54 @@ function viewCounter(kind) {
 }
 
 function dots(c, kind) {
-  const L = LABEL[kind];
+  const W = L(kind);
   const active = C.activeCircuit(c);
-  return h('ol', { class: 'dots', 'aria-label': `${L.unit} progress` }, ...[1, 2, 3, 4, 5, 6, 7].map((n) => {
+  return h('ol', { class: 'dots', 'aria-label': t('{Unit} progress', { Unit: W.unit }) }, ...[1, 2, 3, 4, 5, 6, 7].map((n) => {
     const state = n <= c.completed ? 'done' : n === active ? 'active' : 'todo';
     const viewed = n === c.viewed;
-    return h('li', null, btn(n <= c.completed ? '✓' : String(n), () => {
+    const stateWord = t(state === 'done' ? 'completed' : state === 'active' ? 'active' : 'not yet');
+    return h('li', null, btn(n <= c.completed ? '✓' : num(n), () => {
       setCounter(kind, C.viewTheme(counterOf(kind), n)); saveProgress(); refresh();
-    }, `dot ${state}${viewed ? ' viewed' : ''}`, { 'aria-label': `View ${L.unitLower} ${n} theme (${state === 'done' ? 'completed' : state === 'active' ? 'active' : 'not yet'})`, 'aria-current': viewed ? 'true' : null }));
+    }, `dot ${state}${viewed ? ' viewed' : ''}`, { 'aria-label': t('View {unit} {n} theme ({state})', { unit: W.unitLower, n, state: stateWord }), 'aria-current': viewed ? 'true' : null }));
   }));
 }
 
 function counterFooter(kind, c, active, blocked) {
-  const L = LABEL[kind];
+  const W = L(kind);
   const isTawaf = kind !== 'sai';
   const reminder = getRef(app.content, isTawaf ? 'tawafFooter' : 'saiFooter');
   const foot = h('footer', { class: 'counter-foot', id: 'counter-foot' });
   if (reminder) {
     foot.append(h('details', { class: 'reminder' },
-      h('summary', null, h('span', { class: 'rem-label' }, isTawaf ? 'Yemeni Corner → Black Stone' : 'On Safa and on Marwa'),
+      h('summary', null, h('span', { class: 'rem-label' }, isTawaf ? t('Yemeni Corner → Black Stone') : t('On Safa and on Marwa')),
         h('span', { class: 'rem-ar', lang: 'ar', dir: 'rtl' }, arabicFor(reminder, app.settings.gender))),
       h('div', { class: 'rem-body' }, renderItem(reminder))));
   }
   const reasonText = {
-    paused: 'Paused for salah. Resume to continue counting.',
-    previewing: `Viewing another ${L.unitLower}. Return to ${L.unitLower} ${active} to count it.`,
-    'all-done': `All 7 ${L.unitLower}s are complete.`,
+    paused: t('Paused for salah. Resume to continue counting.'),
+    previewing: t('Viewing another {unit}. Return to {unit} {n} to count it.', { unit: W.unitLower, n: active }),
+    'all-done': t('All 7 {units} are complete.', { units: t(`${LABEL[kind].unitLower}s`) }),
   }[blocked];
   if (blocked === 'previewing') {
-    foot.append(btn(`Return to active ${L.unitLower} ${active}`, () => { setCounter(kind, C.returnToActive(counterOf(kind))); saveProgress(); refresh(); }, 'btn btn-primary btn-big', { id: 'return-active-foot' }));
+    foot.append(btn(t('Return to active {unit} {n}', { unit: W.unitLower, n: active }), () => { setCounter(kind, C.returnToActive(counterOf(kind))); saveProgress(); refresh(); }, 'btn btn-primary btn-big', { id: 'return-active-foot' }));
   }
   if (c.paused) {
-    foot.append(btn(`Resume ${L.unitLower} ${active}`, () => { setCounter(kind, C.resume(counterOf(kind))); saveProgress(); refresh(); }, 'btn btn-primary btn-big', { id: 'resume-btn' }));
+    foot.append(btn(t('Resume {unit} {n}', { unit: W.unitLower, n: active }), () => { setCounter(kind, C.resume(counterOf(kind))); saveProgress(); refresh(); }, 'btn btn-primary btn-big', { id: 'resume-btn' }));
   }
+  const saiDir = kind === 'sai' && active ? themeList(app.content, 'sai').find((th) => th.n === active)?.dir : null;
   const completeLabel = active
-    ? `Complete ${L.unitLower} ${active}${kind === 'sai' ? ` (${themeList(app.content, 'sai').find((t) => t.n === active)?.dir || ''})` : ''}`
-    : `All 7 ${L.unitLower}s completed`;
+    ? t('Complete {unit} {n}', { unit: W.unitLower, n: active }) + (kind === 'sai' ? ` (${saiDir ? cxs(saiDir) : ''})` : '')
+    : t('All 7 {units} completed', { units: t(`${LABEL[kind].unitLower}s`) });
   foot.append(h('button', {
     type: 'button', id: 'complete-btn', class: 'btn btn-complete btn-big',
     disabled: blocked !== null || app.busy, dataset: { circuit: active ?? '' },
     'aria-describedby': reasonText ? 'complete-reason' : null,
     onclick: (e) => onComplete(kind, e),
-  }, app.busy ? 'Saved ✓' : completeLabel));
+  }, app.busy ? t('Saved ✓') : completeLabel));
   if (reasonText) foot.append(h('p', { class: 'reason', id: 'complete-reason' }, reasonText));
   foot.append(h('div', { class: 'foot-row' },
-    !c.paused && c.completed < 7 ? btn('Pause for salah', () => { setCounter(kind, C.pause(counterOf(kind))); saveProgress(); refresh(); }, 'btn', { id: 'pause-btn' }) : null,
-    btn('Undo last completed', () => onUndo(kind), 'btn', { id: 'undo-btn', disabled: c.completed === 0 })));
+    !c.paused && c.completed < 7 ? btn(t('Pause for salah'), () => { setCounter(kind, C.pause(counterOf(kind))); saveProgress(); refresh(); }, 'btn', { id: 'pause-btn' }) : null,
+    btn(t('Undo last completed'), () => onUndo(kind), 'btn', { id: 'undo-btn', disabled: c.completed === 0 })));
   return foot;
 }
 
@@ -614,15 +698,15 @@ function onComplete(kind, e) {
 async function onUndo(kind) {
   const c = counterOf(kind);
   if (c.completed === 0) return;
-  const L = LABEL[kind];
+  const W = L(kind);
   if (laterStageConfirmed(kind)) {
     const ok = await confirmDialog({
-      title: 'Correct an earlier stage?',
-      body: `You already continued past ${L.name}. Undo will lower the ${L.name} count from ${c.completed} to ${c.completed - 1} and show this step as not done. Your other steps and counters stay as they are.`,
-      ok: 'Undo anyway',
+      title: t('Correct an earlier stage?'),
+      body: t('You already continued past {name}. Undo will lower the {name} count from {a} to {b} and show this step as not done. Your other steps and counters stay as they are.', { name: W.name, a: c.completed, b: c.completed - 1 }),
+      ok: t('Undo anyway'),
     });
     if (!ok) return;
-    delete app.progress.umrah.stepsDone[L.stepId];
+    delete app.progress.umrah.stepsDone[LABEL[kind].stepId];
     if (app.progress.umrah.status === 'complete') { app.progress.umrah.status = 'active'; app.progress.umrah.completedAt = null; }
   }
   setCounter(kind, C.undoLast(counterOf(kind)));
@@ -630,24 +714,24 @@ async function onUndo(kind) {
   refresh();
 }
 
-function renderTheme(t, kind) {
-  const L = LABEL[kind] || LABEL.tawaf;
+function renderTheme(th, kind) {
+  const W = L(kind);
   const frag = h('div', { class: 'theme-body' },
-    h('p', { class: 'theme-kicker' }, `${L.unit} ${t.n} theme${t.dir ? ` · ${t.dir}` : ''}`),
-    ar(t.title_ar, 'theme-ar'),
-    en(t.title_en, 'theme-en'),
-    t.note ? en(t.note, 'note') : null,
-    h('h3', { class: 'h3' }, 'Core duas'),
-    ...renderItems(t.core, {}));
-  if (t.prompts_ar && t.prompts_ar.length) {
-    frag.append(h('h3', { class: 'h3' }, 'Personal prompts'),
-      h('ul', { class: 'prompts', lang: 'ar', dir: 'rtl' }, ...t.prompts_ar.map((p) => h('li', null, p))));
+    h('p', { class: 'theme-kicker' }, t('{Unit} {n} theme', { Unit: W.unit, n: th.n }) + (th.dir ? ` · ${cxs(th.dir)}` : '')),
+    ar(th.title_ar, 'theme-ar'),
+    isAr() ? null : en(th.title_en, 'theme-en'),
+    th.note ? cx(th.note, 'note') : null,
+    h('h3', { class: 'h3' }, t('Core duas')),
+    ...renderItems(th.core, {}));
+  if (th.prompts_ar && th.prompts_ar.length) {
+    frag.append(h('h3', { class: 'h3' }, t('Personal prompts')),
+      h('ul', { class: 'prompts', lang: 'ar', dir: 'rtl' }, ...th.prompts_ar.map((p) => h('li', null, p))));
   }
-  for (const id of personalListIds(t)) frag.append(personalListBlock(id));
-  if (t.extra && t.extra.length) {
+  for (const id of personalListIds(th)) frag.append(personalListBlock(id));
+  if (th.extra && th.extra.length) {
     frag.append(h('details', { class: 'more extra' },
-      h('summary', null, 'Additional duas — ', h('span', { lang: 'ar', dir: 'rtl' }, 'أدعية إضافية')),
-      ...renderItems(t.extra, {})));
+      isAr() ? h('summary', { lang: 'ar', dir: 'rtl' }, 'أدعية إضافية') : h('summary', null, 'Additional duas — ', h('span', { lang: 'ar', dir: 'rtl' }, 'أدعية إضافية')),
+      ...renderItems(th.extra, {})));
   }
   return frag;
 }
@@ -657,13 +741,13 @@ function personalListBlock(id) {
   if (!schema) return null;
   const entries = app.duas.lists[id] || [];
   return h('section', { class: 'plist' },
-    h('h3', { class: 'h3' }, `My list: ${schema.label_en}`),
-    ar(schema.label_ar, 'plist-ar'),
+    isAr() ? h('h3', { class: 'h3', lang: 'ar', dir: 'rtl' }, `${t('My list:')} ${schema.label_ar}`) : h('h3', { class: 'h3' }, `My list: ${schema.label_en}`),
+    isAr() ? null : ar(schema.label_ar, 'plist-ar'),
     entries.length
       ? h('ul', { class: 'plist-items' }, ...entries.map((e) => h('li', { dir: 'auto' },
         schema.fields.map((f) => e.values[f]).filter(Boolean).join(' — '))))
-      : en('Your list is empty.', 'note'),
-    h('a', { class: 'link', href: '#/duas' }, 'Edit in My duas'));
+      : say(t('Your list is empty.'), 'note'),
+    h('a', { class: 'link', href: '#/duas' }, t('Edit in My duas')));
 }
 
 // ---------------------------------------------------------------- extra tawaf
@@ -673,11 +757,11 @@ function viewExtra() {
   const f = app.content.farewell_tawaf;
   return h('div', null, header(x.title_en, x.title_ar),
     h('section', { class: 'next-card alt' },
-      h('p', { class: 'next-kicker' }, `Extra tawaf #${v.round}`),
+      h('p', { class: 'next-kicker' }, t('Extra tawaf #{n}', { n: v.round })),
       h('p', { class: 'next-detail' }, counterSummary(v, 'voluntary')),
-      btn(v.status === 'idle' ? 'Open extra tawaf counter' : 'Resume extra tawaf counter', () => go('counter/voluntary'), 'btn btn-primary btn-big', { id: 'open-voluntary' })),
+      btn(v.status === 'idle' ? t('Open extra tawaf counter') : t('Resume extra tawaf counter'), () => go('counter/voluntary'), 'btn btn-primary btn-big', { id: 'open-voluntary' })),
     ...renderItems(x.items, { screenId: x.id }),
-    f ? h('a', { class: 'row', href: `#/screen/${f.id}` }, h('span', { class: 'row-en' }, f.title_en), h('span', { class: 'row-ar', lang: 'ar', dir: 'rtl' }, f.title_ar)) : null);
+    f ? h('a', { class: 'row', href: `#/screen/${f.id}` }, ...rowLabel(f.title_en, f.title_ar)) : null);
 }
 
 // ---------------------------------------------------------------- journey
@@ -685,28 +769,29 @@ function viewJourney() {
   const it = app.itinerary;
   const wrap = h('div', null, header('My journey', 'رحلتي'));
   if (!it) {
-    wrap.append(en('Your bookings and day plan are not in the app. Import them on this phone from the private itinerary file (itinerary.private.json) or from an export code sent from the other phone.', 'en lead'),
-      en('Import inside the installed Home Screen app: it has its own storage, separate from Safari.', 'note'));
+    wrap.append(say(t('Your bookings and day plan are not in the app. Import them on this phone from the private itinerary file (itinerary.private.json) or from an export code sent from the other phone.'), 'en lead'),
+      say(t('Import inside the installed Home Screen app: it has its own storage, separate from Safari.'), 'note'));
     wrap.append(importBox({ defaultCats: ['itinerary', 'duas'] }));
     return wrap;
   }
-  wrap.append(h('h2', { class: 'h2' }, 'Bookings'),
-    h('dl', { class: 'bookings' }, ...it.bookings.flatMap((b) => [h('dt', null, b.label), h('dd', { dir: 'auto' }, b.value)])));
-  wrap.append(h('h2', { class: 'h2' }, 'Day by day'));
+  // The itinerary is your own data and is shown as you wrote it.
+  wrap.append(h('h2', { class: 'h2' }, t('Bookings')),
+    h('dl', { class: 'bookings' }, ...it.bookings.flatMap((b) => [h('dt', { dir: 'auto' }, b.label), h('dd', { dir: 'auto' }, b.value)])));
+  wrap.append(h('h2', { class: 'h2' }, t('Day by day')));
   for (const d of it.days) {
     wrap.append(h('section', { class: 'day' },
-      h('h3', { class: 'h3' }, d.day, d.city ? h('span', { class: 'muted' }, ` · ${d.city}`) : null),
-      h('ul', { class: 'timeline' }, ...d.items.map(([t, txt]) => h('li', null, h('span', { class: 'time', dir: 'ltr' }, t), h('span', { class: 'what', dir: 'auto' }, txt))))));
+      h('h3', { class: 'h3', dir: 'auto' }, d.day, d.city ? h('span', { class: 'muted' }, ` · ${d.city}`) : null),
+      h('ul', { class: 'timeline' }, ...d.items.map(([tm, txt]) => h('li', null, h('span', { class: 'time', dir: 'ltr' }, tm), h('span', { class: 'what', dir: 'auto' }, txt))))));
   }
   const mp = app.duas.lists.meeting_points || [];
-  wrap.append(h('h2', { class: 'h2' }, 'Meeting points'),
+  wrap.append(h('h2', { class: 'h2' }, t('Meeting points')),
     mp.length ? h('ul', { class: 'plist-items' }, ...mp.map((e) => h('li', { dir: 'auto' }, [e.values.place, e.values.when].filter(Boolean).join(' — ')))) : null,
-    it.meeting_points_note ? en(it.meeting_points_note, 'note') : null,
-    h('a', { class: 'link', href: '#/duas' }, 'Edit meeting points in My duas'));
-  wrap.append(h('details', { class: 'more' }, h('summary', null, 'Replace or remove the itinerary'),
+    it.meeting_points_note ? h('p', { class: 'note', dir: 'auto' }, it.meeting_points_note) : null,
+    h('a', { class: 'link', href: '#/duas' }, t('Edit meeting points in My duas')));
+  wrap.append(h('details', { class: 'more' }, h('summary', null, t('Replace or remove the itinerary')),
     importBox({ defaultCats: ['itinerary'] }),
-    btn('Remove itinerary from this phone', async () => {
-      if (!(await confirmDialog({ title: 'Remove itinerary?', body: 'Bookings and day plan will be deleted from this phone. Duas, settings and progress stay.', ok: 'Remove', danger: true }))) return;
+    btn(t('Remove itinerary from this phone'), async () => {
+      if (!(await confirmDialog({ title: t('Remove itinerary?'), body: t('Bookings and day plan will be deleted from this phone. Duas, settings and progress stay.'), ok: t('Remove'), danger: true }))) return;
       app.itinerary = null; saveItinerary(); refresh();
     }, 'btn btn-danger')));
   return wrap;
@@ -715,14 +800,14 @@ function viewJourney() {
 // ---------------------------------------------------------------- import / export UI
 function importBox({ defaultCats }) {
   const box = h('section', { class: 'import-box' });
-  const ta = h('textarea', { id: 'import-code', rows: 4, placeholder: 'Paste an export code or the itinerary JSON', 'aria-label': 'Import code', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off' });
+  const ta = h('textarea', { id: 'import-code', rows: 4, placeholder: t('Paste an export code or the itinerary JSON'), 'aria-label': t('Import code'), spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', dir: 'ltr' });
   const file = h('input', { type: 'file', id: 'import-file', accept: '.json,application/json,text/plain', class: 'file-input' });
   const out = h('div', { class: 'import-out', 'aria-live': 'polite' });
   const run = (text) => {
     out.replaceChildren();
     let res;
     try { res = decodeImport(text, app.content.personal_lists_schema.lists); } catch (e) {
-      out.append(h('p', { class: 'error', role: 'alert' }, `Not imported: ${e.message} Nothing on this phone was changed.`));
+      out.append(h('p', { class: 'error', role: 'alert' }, t('Not imported: {err} Nothing on this phone was changed.', { err: e.message })));
       return;
     }
     out.append(importPreview(res, defaultCats));
@@ -730,14 +815,14 @@ function importBox({ defaultCats }) {
   file.addEventListener('change', async () => {
     const f = file.files && file.files[0];
     if (!f) return;
-    if (f.size > 2_000_000) { out.replaceChildren(h('p', { class: 'error' }, 'File too large.')); return; }
+    if (f.size > 2_000_000) { out.replaceChildren(h('p', { class: 'error' }, t('File too large.'))); return; }
     run(await f.text());
     file.value = '';
   });
-  box.append(h('h3', { class: 'h3' }, 'Import'),
-    h('label', { class: 'btn file-btn', for: 'import-file' }, 'Choose file…'), file,
-    h('p', { class: 'muted' }, 'or paste a code:'), ta,
-    btn('Check code', () => run(ta.value), 'btn', { id: 'import-check' }),
+  box.append(h('h3', { class: 'h3' }, t('Import')),
+    h('label', { class: 'btn file-btn', for: 'import-file' }, t('Choose file…')), file,
+    h('p', { class: 'muted' }, t('or paste a code:')), ta,
+    btn(t('Check code'), () => run(ta.value), 'btn', { id: 'import-check' }),
     out);
   return box;
 }
@@ -754,22 +839,22 @@ function importPreview(res, defaultCats) {
   const cats = Object.keys(res.categories);
   const checks = {};
   const box = h('div', { class: 'preview', id: 'import-preview' },
-    h('h4', { class: 'h3' }, 'Preview'),
-    res.exportedAt ? h('p', { class: 'muted' }, `Exported ${res.exportedAt.slice(0, 16).replace('T', ' ')}`) : null);
+    h('h4', { class: 'h3' }, t('Preview')),
+    res.exportedAt ? h('p', { class: 'muted' }, t('Exported {when}', { when: res.exportedAt.slice(0, 16).replace('T', ' ') })) : null);
   for (const c of cats) {
     const id = `imp-${c}`;
     const cb = h('input', { type: 'checkbox', id, checked: defaultCats.includes(c) && (c === 'duas' || c === 'itinerary') });
     checks[c] = cb;
     box.append(h('label', { class: 'check', for: id }, cb,
-      h('span', null, h('strong', null, catName(c)), ` — ${summarise(c, res.categories[c])}`,
-        existing(c) ? h('span', { class: 'warn' }, ' · will replace what is on this phone') : null)));
+      h('span', null, h('strong', null, catName(c)), ' — ', h('span', { dir: 'auto' }, summarise(c, res.categories[c])),
+        existing(c) ? h('span', { class: 'warn' }, t(' · will replace what is on this phone')) : null)));
   }
-  box.append(en('Settings and worship progress are only imported if you tick them.', 'note'),
-    btn('Import selected', async () => {
+  box.append(say(t('Settings and worship progress are only imported if you tick them.'), 'note'),
+    btn(t('Import selected'), async () => {
       const chosen = cats.filter((c) => checks[c].checked);
-      if (!chosen.length) { toast('Nothing selected.'); return; }
+      if (!chosen.length) { toast(t('Nothing selected.')); return; }
       const over = chosen.filter(existing);
-      if (over.length && !(await confirmDialog({ title: 'Replace data on this phone?', body: `This replaces: ${over.map(catName).join(', ')}. Other data stays unchanged.`, ok: 'Replace', danger: true }))) return;
+      if (over.length && !(await confirmDialog({ title: t('Replace data on this phone?'), body: t('This replaces: {list}. Other data stays unchanged.', { list: over.map(catName).join(isAr() ? '، ' : ', ') }), ok: t('Replace'), danger: true }))) return;
       const results = chosen.map((c) => {
         const data = structuredClone(res.categories[c]);
         if (c === 'duas') { app.duas = data; return [c, saveDuas()]; }
@@ -779,15 +864,16 @@ function importPreview(res, defaultCats) {
         return [c, false];
       });
       const failed = results.filter(([, ok]) => !ok).map(([c]) => catName(c));
-      toast(failed.length ? `Could not save: ${failed.join(', ')}` : `Imported: ${chosen.map(catName).join(', ')}`);
+      const sep = isAr() ? '، ' : ', ';
+      toast(failed.length ? t('Could not save: {list}', { list: failed.join(sep) }) : t('Imported: {list}', { list: chosen.map(catName).join(sep) }));
       refresh();
     }, 'btn btn-primary', { id: 'import-apply' }));
   return box;
 }
-function catName(c) { return { duas: 'Personal dua lists', itinerary: 'Private itinerary', settings: 'Settings', progress: 'Worship progress' }[c] || c; }
+function catName(c) { const k = { duas: 'Personal dua lists', itinerary: 'Private itinerary', settings: 'Settings', progress: 'Worship progress' }[c]; return k ? t(k) : c; }
 
 function exportBox() {
-  const box = h('section', { class: 'export-box' }, h('h3', { class: 'h3' }, 'Export'));
+  const box = h('section', { class: 'export-box' }, h('h3', { class: 'h3' }, t('Export')));
   const checks = {};
   for (const c of CATEGORIES) {
     const id = `exp-${c}`;
@@ -795,16 +881,16 @@ function exportBox() {
     box.append(h('label', { class: 'check', for: id }, checks[c], h('span', null, catName(c))));
   }
   const out = h('div', { class: 'export-out' });
-  box.append(h('p', { class: 'warn-box' }, 'The code is not encrypted. Anyone who has it can read the names, duas and bookings in it. Send it only to your spouse\'s phone and delete the message afterwards.'),
-    btn('Create export code', () => {
+  box.append(h('p', { class: 'warn-box' }, t('The code is not encrypted. Anyone who has it can read the names, duas and bookings in it. Send it only to your spouse\'s phone and delete the message afterwards.')),
+    btn(t('Create export code'), () => {
       const cats = CATEGORIES.filter((c) => checks[c].checked);
-      if (!cats.length) { toast('Select at least one category.'); return; }
+      if (!cats.length) { toast(t('Select at least one category.')); return; }
       const code = encodeExport({ duas: app.duas, itinerary: app.itinerary, settings: app.settings, progress: app.progress }, cats);
-      const ta = h('textarea', { id: 'export-code', rows: 5, readonly: true, 'aria-label': 'Export code', spellcheck: 'false' });
+      const ta = h('textarea', { id: 'export-code', rows: 5, readonly: true, 'aria-label': t('Export code'), spellcheck: 'false', dir: 'ltr' });
       ta.value = code;
       out.replaceChildren(ta, h('div', { class: 'foot-row' },
-        btn('Copy', async () => { try { await navigator.clipboard.writeText(code); toast('Copied'); } catch { ta.select(); toast('Select and copy the code'); } }, 'btn'),
-        navigator.share ? btn('Share…', () => navigator.share({ text: code }).catch(() => {}), 'btn') : null));
+        btn(t('Copy'), async () => { try { await navigator.clipboard.writeText(code); toast(t('Copied')); } catch { ta.select(); toast(t('Select and copy the code')); } }, 'btn'),
+        navigator.share ? btn(t('Share…'), () => navigator.share({ text: code }).catch(() => {}), 'btn') : null));
     }, 'btn btn-primary', { id: 'export-create' }), out);
   return box;
 }
@@ -815,12 +901,12 @@ function viewDuas() {
   for (const l of app.content.personal_lists_schema.lists) wrap.append(listEditor(l));
   const noteKeys = Object.keys(app.duas.notes).filter((k) => app.duas.notes[k].some(Boolean));
   if (noteKeys.length) {
-    wrap.append(h('h2', { class: 'h2' }, 'Notes written on other screens'));
+    wrap.append(h('h2', { class: 'h2' }, t('Notes written on other screens')));
     for (const k of noteKeys) {
       const screenId = k.replace(/-\d+$/, '');
       const sc = findScreen(app.content, screenId);
       wrap.append(h('a', { class: 'row', href: `#/${sc && Number.isInteger(sc.step) ? 'step' : 'screen'}/${screenId}` },
-        h('span', { class: 'row-en' }, sc ? sc.title_en : k), h('span', { class: 'muted', dir: 'auto' }, app.duas.notes[k].filter(Boolean).join(' · '))));
+        h('span', { class: 'row-en', dir: 'auto' }, sc ? titleOf(sc) : k), h('span', { class: 'muted', dir: 'auto' }, app.duas.notes[k].filter(Boolean).join(' · '))));
     }
   }
   return wrap;
@@ -829,21 +915,22 @@ function viewDuas() {
 function listEditor(l) {
   const entries = app.duas.lists[l.id] || [];
   const sec = h('section', { class: 'list-editor', id: `list-${l.id}` },
-    h('h2', { class: 'h2' }, l.label_en), ar(l.label_ar, 'plist-ar'));
+    isAr() ? h('h2', { class: 'h2', lang: 'ar', dir: 'rtl' }, l.label_ar) : h('h2', { class: 'h2' }, l.label_en),
+    isAr() ? null : ar(l.label_ar, 'plist-ar'));
   const ul = h('ul', { class: 'entries' });
   entries.forEach((e, i) => {
     ul.append(h('li', { class: 'entry' },
-      h('span', { class: 'entry-text', dir: 'auto' }, l.fields.map((f) => e.values[f]).filter(Boolean).join(' — ') || '(empty)'),
-      btn('Edit', () => openForm(e, i), 'btn btn-small', { 'aria-label': `Edit entry ${i + 1}` }),
-      btn('Delete', async () => {
-        if (!(await confirmDialog({ title: 'Delete this entry?', body: l.fields.map((f) => e.values[f]).filter(Boolean).join(' — '), ok: 'Delete', danger: true }))) return;
+      h('span', { class: 'entry-text', dir: 'auto' }, l.fields.map((f) => e.values[f]).filter(Boolean).join(' — ') || t('(empty)')),
+      btn(t('Edit'), () => openForm(e, i), 'btn btn-small', { 'aria-label': t('Edit entry {n}', { n: i + 1 }) }),
+      btn(t('Delete'), async () => {
+        if (!(await confirmDialog({ title: t('Delete this entry?'), body: l.fields.map((f) => e.values[f]).filter(Boolean).join(' — '), ok: t('Delete'), danger: true }))) return;
         app.duas.lists[l.id] = entries.filter((_, j) => j !== i);
         saveDuas(); refresh();
-      }, 'btn btn-small', { 'aria-label': `Delete entry ${i + 1}` })));
+      }, 'btn btn-small', { 'aria-label': t('Delete entry {n}', { n: i + 1 }) })));
   });
   sec.append(ul);
   const formHost = h('div');
-  sec.append(formHost, btn('Add', () => openForm(null, -1), 'btn', { id: `add-${l.id}` }));
+  sec.append(formHost, btn(t('Add'), () => openForm(null, -1), 'btn', { id: `add-${l.id}` }));
   return sec;
 
   function openForm(entry, index) {
@@ -863,15 +950,16 @@ function listEditor(l) {
       const id = `f-${l.id}-${f.replace(/\W+/g, '_')}`;
       let input;
       if (f === 'm/f') {
-        input = h('select', { id }, h('option', { value: '' }, '—'), h('option', { value: 'm' }, 'male'), h('option', { value: 'f' }, 'female'));
+        input = h('select', { id }, h('option', { value: '' }, '—'), h('option', { value: 'm' }, t('male')), h('option', { value: 'f' }, t('female')));
       } else {
         input = h('input', { id, type: 'text', dir: 'auto', maxlength: 2000, autocomplete: 'off' });
       }
       input.value = entry ? entry.values[f] || '' : '';
       inputs[f] = input;
-      form.append(h('label', { class: 'field', for: id }, h('span', { class: 'field-label' }, f), input));
+      // The stored key stays the English field name; only the label is translated.
+      form.append(h('label', { class: 'field', for: id }, h('span', { class: 'field-label' }, cxs(f)), input));
     }
-    form.append(h('div', { class: 'foot-row' }, h('button', { type: 'submit', class: 'btn btn-primary' }, 'Save'), btn('Cancel', () => formHost.replaceChildren(), 'btn')));
+    form.append(h('div', { class: 'foot-row' }, h('button', { type: 'submit', class: 'btn btn-primary' }, t('Save')), btn(t('Cancel'), () => formHost.replaceChildren(), 'btn')));
     formHost.replaceChildren(form);
     form.querySelector('input,select').focus();
   }
@@ -882,82 +970,87 @@ function viewSettings() {
   const s = app.settings;
   const wrap = h('div', null, header('Settings', 'الإعدادات'));
 
+  // Language
+  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, 'Language / اللغة'), langSwitch('settings-lang'),
+    say(t('English shows the duas in Arabic with English meanings. العربية shows the whole app in Arabic.'), 'note')));
+
   // Gender
-  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, 'I am'),
+  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, t('I am')),
     ...[['m', 'Male'], ['f', 'Female']].map(([v, l]) => h('label', { class: 'radio', for: `g-${v}` },
-      h('input', { type: 'radio', name: 'gender', id: `g-${v}`, value: v, checked: s.gender === v, onchange: () => { s.gender = v; saveSettings(); refresh(); } }), l)),
-    en('Shows the men’s or women’s items and the female wording where the content supplies one. Your progress is not changed.', 'note')));
+      h('input', { type: 'radio', name: 'gender', id: `g-${v}`, value: v, checked: s.gender === v, onchange: () => { s.gender = v; saveSettings(); refresh(); } }), t(l))),
+    say(t('Shows the men’s or women’s items and the female wording where the content supplies one. Your progress is not changed.'), 'note')));
 
   // Arabic size
-  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, 'Arabic text size'),
+  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, t('Arabic text size')),
     h('div', { class: 'size-row' },
-      btn('A−', () => setScale(s.arabicScale - 0.1), 'btn', { 'aria-label': 'Smaller Arabic text', id: 'ar-smaller' }),
-      h('span', { class: 'size-val', id: 'ar-size' }, `${Math.round(s.arabicScale * 100)}%`),
-      btn('A+', () => setScale(s.arabicScale + 0.1), 'btn', { 'aria-label': 'Larger Arabic text', id: 'ar-larger' })),
+      btn('A−', () => setScale(s.arabicScale - 0.1), 'btn', { 'aria-label': t('Smaller Arabic text'), id: 'ar-smaller' }),
+      h('span', { class: 'size-val', id: 'ar-size' }, `${num(Math.round(s.arabicScale * 100))}%`),
+      btn('A+', () => setScale(s.arabicScale + 0.1), 'btn', { 'aria-label': t('Larger Arabic text'), id: 'ar-larger' })),
     ar('رَبَّنَا تَقَبَّلْ مِنَّا')));
   function setScale(v) { s.arabicScale = Math.round(Math.min(2.5, Math.max(0.8, v)) * 10) / 10; applySettings(); saveSettings(); refresh(); }
 
   // Theme
-  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, 'Appearance'),
+  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, t('Appearance')),
     ...[['system', 'Match iPhone'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => h('label', { class: 'radio', for: `t-${v}` },
-      h('input', { type: 'radio', name: 'theme', id: `t-${v}`, value: v, checked: s.theme === v, onchange: () => { s.theme = v; applySettings(); saveSettings(); refresh(); } }), l))));
+      h('input', { type: 'radio', name: 'theme', id: `t-${v}`, value: v, checked: s.theme === v, onchange: () => { s.theme = v; applySettings(); saveSettings(); refresh(); } }), t(l)))));
 
   // Keep awake
-  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, 'Keep screen awake'),
+  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, t('Keep screen awake')),
     h('label', { class: 'check', for: 'keep-awake' },
       h('input', { type: 'checkbox', id: 'keep-awake', checked: s.keepAwake, onchange: (e) => { s.keepAwake = e.target.checked; saveSettings(); setupWakeLock().then(refresh); } }),
-      h('span', null, 'Keep the screen on while the app is open')),
-    h('p', { class: 'muted', id: 'wake-status' }, `Status: ${wakeLabel()}`),
-    h('details', { class: 'more' }, h('summary', null, 'If it does not work'),
-      en('Settings → Display & Brightness → Auto-Lock → Never, before tawaf and sa\'i. Set it back to your usual time afterwards (e.g. 30 seconds) to save battery.', 'en'))));
+      h('span', null, t('Keep the screen on while the app is open'))),
+    h('p', { class: 'muted', id: 'wake-status' }, t('Status: {s}', { s: wakeLabel() })),
+    h('details', { class: 'more' }, h('summary', null, t('If it does not work')),
+      say(t('Settings → Display & Brightness → Auto-Lock → Never, before tawaf and sa\'i. Set it back to your usual time afterwards (e.g. 30 seconds) to save battery.'), 'en'))));
 
   // Offline + update
   const sw = app.sw;
-  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, 'Offline'),
+  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, t('Offline')),
     h('p', null, h('span', { class: `pill sw-${sw.state}`, id: 'sw-pill' }, swLabel())),
-    sw.detail ? h('p', { class: 'muted' }, sw.detail) : null,
-    h('p', { class: 'muted' }, `Storage: ${persistLabel()}`),
+    sw.detail ? h('p', { class: 'muted', dir: 'auto' }, Array.isArray(sw.detail) ? t(...sw.detail) : sw.detail) : null,
+    h('p', { class: 'muted' }, t('Storage: {s}', { s: persistLabel() })),
     sw.state === 'update' ? updateControls() : null,
-    btn('Check offline files again', () => checkOffline(true), 'btn')));
+    btn(t('Check offline files again'), () => checkOffline(true), 'btn')));
 
   // Export / import
-  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, 'Move data between phones'), exportBox(), importBox({ defaultCats: ['duas', 'itinerary'] })));
+  wrap.append(h('fieldset', { class: 'group' }, h('legend', null, t('Move data between phones')), exportBox(), importBox({ defaultCats: ['duas', 'itinerary'] })));
 
   // Install help
-  wrap.append(h('details', { class: 'more group' }, h('summary', null, 'Install on iPhone'),
+  wrap.append(h('details', { class: 'more group' }, h('summary', null, t('Install on iPhone')),
     h('ol', { class: 'plain' },
-      h('li', null, 'Open the app’s https address in Safari.'),
-      h('li', null, 'Tap Share → Add to Home Screen. Keep “Open as Web App” on.'),
-      h('li', null, 'Open the app from the Home Screen icon.'),
-      h('li', null, 'Wait for “Offline ready” on the home screen.'),
-      h('li', null, 'Import the itinerary and personal duas inside the installed app.'),
-      h('li', null, 'Test in airplane mode: force-close, reopen, open every section.')),
-    en('Safari and the Home Screen app keep separate storage. Data entered in Safari does not appear in the installed app.', 'note'),
-    en('iOS may clear website data if the phone runs very low on storage or the app is unused for weeks. Keep an export code as a backup.', 'note')));
+      h('li', null, t('Open the app’s https address in Safari.')),
+      h('li', null, t('Tap Share → Add to Home Screen. Keep “Open as Web App” on.')),
+      h('li', null, t('Open the app from the Home Screen icon.')),
+      h('li', null, t('Wait for “Offline ready” on the home screen.')),
+      h('li', null, t('Import the itinerary and personal duas inside the installed app.')),
+      h('li', null, t('Test in airplane mode: force-close, reopen, open every section.'))),
+    say(t('Safari and the Home Screen app keep separate storage. Data entered in Safari does not appear in the installed app.'), 'note'),
+    say(t('iOS may clear website data if the phone runs very low on storage or the app is unused for weeks. Keep an export code as a backup.'), 'note')));
 
   // Content info
-  wrap.append(h('details', { class: 'more group' }, h('summary', null, 'About the content'),
-    en(`Content version ${app.content.version}. Religious review is in progress: Quran wording and hadith references are still being checked.`, 'en'),
+  wrap.append(h('details', { class: 'more group' }, h('summary', null, t('About the content')),
+    say(t('Content version {v}. Religious review is in progress: Quran wording and hadith references are still being checked.', { v: app.content.version }), 'en'),
+    isAr() ? say(t('The Arabic translation of the guidance is a draft under review.'), 'note') : null,
     h('p', { class: 'chips' }, ...Object.keys(app.content.type_labels).map(typeChip)),
     excludedBlock()));
 
   // Reset
-  wrap.append(h('fieldset', { class: 'group danger-zone' }, h('legend', null, 'Reset'),
-    btn('Reset Umrah progress', async () => {
-      if (!(await confirmDialog({ title: 'Reset Umrah progress?', body: 'Tawaf, sa\'i and all step marks go back to the start. Personal duas, itinerary, settings and the extra tawaf counter are kept.', ok: 'Reset Umrah', danger: true }))) return;
+  wrap.append(h('fieldset', { class: 'group danger-zone' }, h('legend', null, t('Reset')),
+    btn(t('Reset Umrah progress'), async () => {
+      if (!(await confirmDialog({ title: t('Reset Umrah progress?'), body: t('Tawaf, sa\'i and all step marks go back to the start. Personal duas, itinerary, settings and the extra tawaf counter are kept.'), ok: t('Reset Umrah'), danger: true }))) return;
       const fresh = defaultProgress();
       app.progress.umrah = fresh.umrah;
-      saveProgress(); toast('Umrah progress reset'); refresh();
+      saveProgress(); toast(t('Umrah progress reset')); refresh();
     }, 'btn btn-danger', { id: 'reset-umrah' }),
-    btn('Reset extra tawaf counter', async () => {
-      if (!(await confirmDialog({ title: 'Reset extra tawaf?', body: 'Only the extra tawaf counter is reset.', ok: 'Reset', danger: true }))) return;
+    btn(t('Reset extra tawaf counter'), async () => {
+      if (!(await confirmDialog({ title: t('Reset extra tawaf?'), body: t('Only the extra tawaf counter is reset.'), ok: t('Reset'), danger: true }))) return;
       app.progress.voluntary = defaultProgress().voluntary;
       saveProgress(); refresh();
     }, 'btn btn-danger'),
     h('hr'),
-    btn('Delete ALL app data on this phone', async () => {
-      if (!(await confirmDialog({ title: 'Delete everything?', body: 'Deletes personal duas, itinerary, settings and progress from this phone. This cannot be undone. Export first if you need a copy.', ok: 'Delete everything', danger: true }))) return;
-      if (!(await confirmDialog({ title: 'Are you sure?', body: 'All personal data in this app will be gone.', ok: 'Yes, delete all', danger: true }))) return;
+    btn(t('Delete ALL app data on this phone'), async () => {
+      if (!(await confirmDialog({ title: t('Delete everything?'), body: t('Deletes personal duas, itinerary, settings and progress from this phone. This cannot be undone. Export first if you need a copy.'), ok: t('Delete everything'), danger: true }))) return;
+      if (!(await confirmDialog({ title: t('Are you sure?'), body: t('All personal data in this app will be gone.'), ok: t('Yes, delete all'), danger: true }))) return;
       app.store.removeAll();
       location.hash = '#/home';
       location.reload();
@@ -966,25 +1059,26 @@ function viewSettings() {
 }
 
 function persistLabel() {
-  return { granted: 'persistent storage granted', denied: 'not marked persistent (iOS decides; keep an export as backup)', unsupported: 'persistence API not available', unknown: 'checking…' }[app.persist] || app.persist;
+  const k = { granted: 'persistent storage granted', denied: 'not marked persistent (iOS decides; keep an export as backup)', unsupported: 'persistence API not available', unknown: 'checking…' }[app.persist];
+  return k ? t(k) : app.persist;
 }
 
 function updateControls() {
   const busy = worshipActive();
   return h('div', { class: 'update-box' },
-    en('A new version is ready. Your progress and personal data are kept.', 'en'),
-    busy ? en('Finish or reset the counter in progress before updating.', 'warn') : null,
-    btn('Apply update now', () => applyUpdate(), 'btn btn-primary', { id: 'apply-update', disabled: busy }));
+    say(t('A new version is ready. Your progress and personal data are kept.'), 'en'),
+    busy ? say(t('Finish or reset the counter in progress before updating.'), 'warn') : null,
+    btn(t('Apply update now'), () => applyUpdate(), 'btn btn-primary', { id: 'apply-update', disabled: busy }));
 }
 
 // ---------------------------------------------------------------- dialogs & toasts
-function confirmDialog({ title, body, ok = 'OK', cancel = 'Cancel', danger = false }) {
+function confirmDialog({ title, body, ok = t('OK'), cancel = t('Cancel'), danger = false }) {
   return new Promise((resolve) => {
     const dlg = $('#dialog');
     const done = (v) => { dlg.close(); dlg.replaceChildren(); resolve(v); };
     dlg.replaceChildren(h('form', { method: 'dialog', class: 'dlg' },
       h('h2', { class: 'h2', id: 'dlg-title' }, title),
-      body ? en(body, 'en') : null,
+      body ? h('p', { class: isAr() ? 'tr' : 'en', dir: 'auto' }, body) : null,
       h('div', { class: 'foot-row' },
         btn(cancel, () => done(false), 'btn', { id: 'dlg-cancel' }),
         btn(ok, () => done(true), `btn ${danger ? 'btn-danger' : 'btn-primary'}`, { id: 'dlg-ok' }))));
@@ -996,16 +1090,17 @@ function confirmDialog({ title, body, ok = 'OK', cancel = 'Cancel', danger = fal
 }
 
 function toast(msg) {
-  const t = $('#toast');
-  t.textContent = msg;
-  t.hidden = false;
+  const el = $('#toast');
+  el.textContent = msg;
+  el.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { t.hidden = true; }, 2600);
+  toast.timer = setTimeout(() => { el.hidden = true; }, 2600);
 }
 
 // ---------------------------------------------------------------- wake lock
 function wakeLabel() {
-  return { off: 'off', on: 'on — screen will stay awake', unsupported: 'not supported here — use Auto-Lock instead (see below)', failed: 'could not be turned on — use Auto-Lock instead', released: 'released (will retry when the app is visible)' }[app.wake.status] || app.wake.status;
+  const k = { off: 'off', on: 'on — screen will stay awake', unsupported: 'not supported here — use Auto-Lock instead (see below)', failed: 'could not be turned on — use Auto-Lock instead', released: 'released (will retry when the app is visible)' }[app.wake.status];
+  return k ? t(k) : app.wake.status;
 }
 async function setupWakeLock() {
   if (!app.settings.keepAwake) {
@@ -1020,13 +1115,13 @@ async function setupWakeLock() {
     app.wake.status = 'on';
     app.wake.sentinel.addEventListener('release', () => {
       app.wake.status = app.settings.keepAwake ? 'released' : 'off';
-      const el = $('#wake-status'); if (el) el.textContent = `Status: ${wakeLabel()}`;
+      const el = $('#wake-status'); if (el) el.textContent = t('Status: {s}', { s: wakeLabel() });
     });
   } catch { app.wake.status = 'failed'; }
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && app.settings && app.settings.keepAwake) {
-    setupWakeLock().then(() => { const el = $('#wake-status'); if (el) el.textContent = `Status: ${wakeLabel()}`; });
+    setupWakeLock().then(() => { const el = $('#wake-status'); if (el) el.textContent = t('Status: {s}', { s: wakeLabel() }); });
   }
 });
 
@@ -1054,11 +1149,11 @@ async function checkOffline(manual = false) {
     ch.port1.onmessage = (e) => { clearTimeout(t); resolve(e.data); };
     ctl.postMessage({ type: 'CHECK' }, [ch.port2]);
   });
-  if (!result) { setSw('failed', 'The offline worker did not answer.'); return; }
+  if (!result) { setSw('failed', ['The offline worker did not answer.']); return; }
   if (result.ok) {
-    if (app.sw.state !== 'update') setSw('ready', `Version ${result.version}. ${result.count} files stored for offline use.`);
-    else app.sw.detail = `Running version ${result.version}.`;
-  } else setSw('failed', `Missing: ${result.missing.join(', ')}`);
+    if (app.sw.state !== 'update') setSw('ready', ['Version {v}. {n} files stored for offline use.', { v: result.version, n: result.count }]);
+    else app.sw.detail = ['Running version {v}.', { v: result.version }];
+  } else setSw('failed', ['Missing: {list}', { list: result.missing.join(', ') }]);
   if (manual) { toast(swLabel()); refresh(); }
 }
 
@@ -1066,7 +1161,7 @@ async function registerSW() {
   if (!('serviceWorker' in navigator)) { setSw('unsupported'); return; }
   let reg;
   try { reg = await navigator.serviceWorker.register('./sw.js', { scope: './' }); } catch (e) {
-    setSw('failed', `Could not start offline support: ${e.message}`); return;
+    setSw('failed', ['Could not start offline support: {err}', { err: e.message }]); return;
   }
   app.sw.reg = reg;
   const hadController = !!navigator.serviceWorker.controller;
@@ -1076,8 +1171,8 @@ async function registerSW() {
     const isUpdate = !!navigator.serviceWorker.controller;
     if (!isUpdate) setSw('preparing');
     w.addEventListener('statechange', () => {
-      if (w.state === 'redundant' && !isUpdate && !navigator.serviceWorker.controller) setSw('failed', 'Some files could not be downloaded. Check the connection and reopen the app.');
-      if (w.state === 'redundant' && isUpdate && reg.waiting !== w && app.sw.state !== 'update') { app.sw.detail = 'An update could not be downloaded. The current version keeps working.'; }
+      if (w.state === 'redundant' && !isUpdate && !navigator.serviceWorker.controller) setSw('failed', ['Some files could not be downloaded. Check the connection and reopen the app.']);
+      if (w.state === 'redundant' && isUpdate && reg.waiting !== w && app.sw.state !== 'update') { app.sw.detail = ['An update could not be downloaded. The current version keeps working.']; }
       if (w.state === 'installed' && isUpdate) { app.sw.waiting = w; setSw('update'); }
     });
   };
@@ -1094,9 +1189,9 @@ async function registerSW() {
 }
 
 function applyUpdate() {
-  if (worshipActive()) { toast('Finish the counter in progress first.'); return; }
+  if (worshipActive()) { toast(t('Finish the counter in progress first.')); return; }
   const w = app.sw.waiting || (app.sw.reg && app.sw.reg.waiting);
-  if (!w) { toast('No update waiting.'); return; }
+  if (!w) { toast(t('No update waiting.')); return; }
   app.sw.userUpdate = true;
   w.postMessage({ type: 'SKIP_WAITING' });
 }
@@ -1115,10 +1210,21 @@ async function loadContent() {
   if (!res.ok) throw new Error(`content.json: HTTP ${res.status}`);
   return res.json();
 }
+// Arabic translations of the English guidance. If they cannot be read, the
+// Arabic view still works and shows that guidance in English.
+async function loadContentAr() {
+  try {
+    const res = await fetch('./content.ar.json');
+    if (!res.ok) return null;
+    const j = await res.json();
+    return j && j.schema === 'umrah-companion/content-ar' && j.strings && typeof j.strings === 'object' ? j.strings : null;
+  } catch { return null; }
+}
 
 async function boot() {
   try {
-    app.content = await loadContent();
+    [app.content, app.contentAr] = await Promise.all([loadContent(), loadContentAr()]);
+    setContentAr(app.contentAr);
   } catch (e) {
     $('#main').replaceChildren(h('div', { class: 'error-box' }, h('h1', { class: 'h-en' }, 'Content could not be loaded'),
       en('Open the app once with an internet connection so it can store its content for offline use.', 'en'), en(e.message, 'muted')));
@@ -1143,9 +1249,11 @@ async function boot() {
   if (app.store.problems.length) {
     const bar = $('#load-warning');
     bar.hidden = false;
-    bar.textContent = `Some saved data could not be read and was set aside (${app.store.problems.map((p) => p.ns).join(', ')}). Defaults are shown for that part. Other data is unaffected.`;
+    bar.textContent = t('Some saved data could not be read and was set aside ({list}). Defaults are shown for that part. Other data is unaffected.', { list: app.store.problems.map((p) => p.ns).join(', ') });
   }
   applySettings();
+  const lw = $('#load-warning');
+  if (lw && !lw.hidden && app.store.problems.length) lw.textContent = t('Some saved data could not be read and was set aside ({list}). Defaults are shown for that part. Other data is unaffected.', { list: app.store.problems.map((p) => p.ns).join(', ') });
   // Restore the last screen when opened without a specific address.
   const saved = app.progress.view.route;
   if (!routeFromHash() && isValidRoute(saved)) history.replaceState(null, '', `#/${saved}`);

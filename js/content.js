@@ -14,7 +14,23 @@ export const REFS = {
   saiFooter: { screen: 'sai-rules', index: 1 },       // On Safa and Marwa each time
   saiGreenLights: { screen: 'sai-rules', index: 2 },  // Men: brisk walk between the green lights
   saiPause: { screen: 'sai-rules', index: 5 },        // Prayer called during sa'i
+  maqamVerse: { screen: 'after-tawaf', index: 1 },    // Take the station of Ibrahim as a place of prayer
+  maqamRakahs: { screen: 'after-tawaf', index: 2 },   // Two rak'ahs behind the Maqam
 };
+
+// An item {t:'include', screen, items:[...]} shows other items in full where it
+// stands, so a screen never has to send the reader to another section. The
+// wording lives in one place only; nothing is copied or changed.
+export function expandItems(content, items) {
+  const out = [];
+  for (const it of items || []) {
+    if (it && it.t === 'include') {
+      const sc = findScreen(content, it.screen);
+      for (const i of it.items || []) if (sc && sc.items && sc.items[i] && sc.items[i].t !== 'include') out.push(sc.items[i]);
+    } else out.push(it);
+  }
+  return out;
+}
 
 export function allScreens(content) {
   const out = [];

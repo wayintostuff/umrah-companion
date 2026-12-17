@@ -24,7 +24,7 @@ export function defaultProgress() {
   };
 }
 export function defaultSettings() {
-  return { gender: 'm', arabicScale: 1.25, theme: 'system', keepAwake: false };
+  return { gender: 'm', arabicScale: 1.25, theme: 'system', keepAwake: false, lang: 'en' };
 }
 export function defaultDuas() { return { lists: {}, notes: {} }; }
 
@@ -55,7 +55,9 @@ export function validateSettings(s) {
   if (typeof s.arabicScale !== 'number' || !(s.arabicScale >= 0.8 && s.arabicScale <= 2.5)) fail('settings: arabicScale');
   if (!['system', 'light', 'dark'].includes(s.theme)) fail('settings: theme');
   if (typeof s.keepAwake !== 'boolean') fail('settings: keepAwake');
-  return { gender: s.gender, arabicScale: s.arabicScale, theme: s.theme, keepAwake: s.keepAwake };
+  // lang was added later: settings saved before it existed are read as English.
+  if (s.lang !== undefined && !['en', 'ar'].includes(s.lang)) fail('settings: lang');
+  return { gender: s.gender, arabicScale: s.arabicScale, theme: s.theme, keepAwake: s.keepAwake, lang: s.lang || 'en' };
 }
 
 export function validateDuas(d, schemaLists) {
